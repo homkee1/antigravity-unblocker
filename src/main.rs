@@ -18,8 +18,8 @@ fn main() -> ExitCode {
 
     let viewport = egui::ViewportBuilder::default()
         .with_title("Antigravity Unblock")
-        .with_inner_size([440.0, 585.0])
-        .with_min_inner_size([410.0, 520.0])
+        .with_inner_size([440.0, 625.0])
+        .with_min_inner_size([410.0, 560.0])
         .with_decorations(false)
         .with_resizable(false)
         .with_icon(build_app_icon());
@@ -47,6 +47,7 @@ fn main() -> ExitCode {
 fn run_cli(args: &[String]) -> ExitCode {
     let mut mode = "status";
     let mut custom_dir: Option<PathBuf> = None;
+    let mut custom_cli: Option<PathBuf> = None;
     let mut proxy_override: Option<String> = None;
     let mut relaunch = false;
     let mut keep_ag_ls_proxy = false;
@@ -70,14 +71,19 @@ fn run_cli(args: &[String]) -> ExitCode {
                 custom_dir = Some(PathBuf::from(&args[i + 1]));
                 i += 1;
             }
+            "--agy" | "--cli" if i + 1 < args.len() => {
+                custom_cli = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
             "--help" | "-h" => {
                 println!("AntigravityUnblock v{}", env!("CARGO_PKG_VERSION"));
                 println!("  (без аргументов)       Запустить графический интерфейс");
-                println!("  --status               Проверить состояние бинарника и системного прокси");
+                println!("  --status               Проверить Desktop, AG CLI (agy.exe) и прокси Windows");
                 println!("  --patch [--relaunch]   Разблокировать вход (ineligible -> inexigible) и вернуть https_proxy");
-                println!("  --launch [--proxy URL] (Пере)запустить Antigravity с пробросом системного прокси Windows");
-                println!("  --restore [--relaunch] Восстановить оригинальный бинарник");
+                println!("  --launch [--proxy URL] (Пере)запустить Desktop с пробросом системного прокси Windows");
+                println!("  --restore [--relaunch] Восстановить оригинальные бинарники из .orig.bak");
                 println!("  --dir <путь>           Указать папку с Antigravity.exe вручную");
+                println!("  --agy <путь>           Указать путь к agy.exe (или папку с ним) вручную");
                 return ExitCode::SUCCESS;
             }
             other => {
@@ -98,24 +104,28 @@ fn run_cli(args: &[String]) -> ExitCode {
     };
 
     match mode {
-        "status" => match patcher::inspect_install(custom_dir.as_deref()) {
+        "status" => match patcher::inspect_targets(custom_dir.as_deref(), custom_cli.as_deref()) {
             Ok(info) => {
-                println!("Antigravity:  {}", info.install.dir.display());
-                println!("Engine:       {}", info.install.ls_exe.display());
-                println!(
-                    "Login:        ineligible={}, inexigible={} ({})",
-                    info.ineligible_count,
-                    info.inexigible_count,
-                    if info.is_login_unlocked() {
-                        "UNLOCKED"
-                    } else {
-                        "LOCKED"
-                    }
-                );
-                println!(
-                    "Proxy env:    https_proxy={}, AG_LS_PROXY={}",
-                    info.https_proxy_count, info.ag_ls_proxy_count
-                );
+                for t in &info.targets {
+                    println!("Target:       {}", t.target.label);
+                    println!("Binary:       {}", t.target.binary_path.display());
+                    println!(
+                        "Login:        ineligible={}, inexigible={} ({})",
+                        t.ineligible_count,
+                        t.inexigible_count,
+                        if t.is_login_unlocked() {
+                            "UNLOCKED"
+                        } else {
+                            "LOCKED"
+                        }
+                    );
+                    println!(
+                        "Proxy env:    https_proxy={}, AG_LS_PROXY={}",
+                        t.https_proxy_count, t.ag_ls_proxy_count
+                    );
+                    println!("Backup:       {}", if t.has_backup { "yes" } else { "no" });
+                    println!();
+                }
                 println!(
                     "Win Proxy:    {}",
                     info.detected_proxy
@@ -123,7 +133,6 @@ fn run_cli(args: &[String]) -> ExitCode {
                         .map(|p| format!("{} ({})", p.url, p.source))
                         .unwrap_or_else(|| "none (TUN / direct)".into())
                 );
-                println!("Backup:       {}", if info.has_backup { "yes" } else { "no" });
                 ExitCode::SUCCESS
             }
             Err(e) => {
@@ -133,7 +142,13 @@ fn run_cli(args: &[String]) -> ExitCode {
         },
         "patch" => {
             let p = resolve_proxy();
-            match patcher::apply_unlock(custom_dir.as_deref(), !keep_ag_ls_proxy, relaunch, p.as_deref()) {
+            match patcher::apply_unlock(
+                custom_dir.as_deref(),
+                custom_cli.as_deref(),
+                !keep_ag_ls_proxy,
+                relaunch,
+                p.as_deref(),
+            ) {
                 Ok(out) => {
                     println!("{}", out.summary);
                     for d in out.details {
@@ -149,7 +164,11 @@ fn run_cli(args: &[String]) -> ExitCode {
         }
         "launch" => {
             let p = resolve_proxy();
-            match patcher::launch_with_proxy(custom_dir.as_deref(), p.as_deref()) {
+            match patcher::launch_with_proxy(
+                custom_dir.as_deref(),
+                custom_cli.as_deref(),
+                p.as_deref(),
+            ) {
                 Ok(out) => {
                     println!("{}", out.summary);
                     for d in out.details {
@@ -165,7 +184,12 @@ fn run_cli(args: &[String]) -> ExitCode {
         }
         "restore" => {
             let p = resolve_proxy();
-            match patcher::restore_original(custom_dir.as_deref(), relaunch, p.as_deref()) {
+            match patcher::restore_original(
+                custom_dir.as_deref(),
+                custom_cli.as_deref(),
+                relaunch,
+                p.as_deref(),
+            ) {
                 Ok(out) => {
                     println!("{}", out.summary);
                     for d in out.details {

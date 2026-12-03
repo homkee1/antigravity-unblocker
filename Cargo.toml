@@ -1,8 +1,8 @@
 [package]
 name = "antigravity-unblock"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
-description = "Clean Windows login unblocker for Google Antigravity"
+description = "Clean Windows login unblocker for Google Antigravity Desktop and CLI (agy.exe)"
 
 [[bin]]
 name = "AntigravityUnblock"

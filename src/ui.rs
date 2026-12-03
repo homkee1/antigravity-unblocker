@@ -53,6 +53,7 @@ enum BannerKind {
 
 pub struct UnblockApp {
     custom_dir: Option<PathBuf>,
+    custom_cli: Option<PathBuf>,
     inspection: Option<BinaryInspection>,
     last_error: Option<String>,
     banner: Option<(BannerKind, String)>,
@@ -72,6 +73,7 @@ impl UnblockApp {
         configure_fonts_and_style(&cc.egui_ctx);
         let mut app = Self {
             custom_dir: None,
+            custom_cli: None,
             inspection: None,
             last_error: None,
             banner: None,
@@ -116,10 +118,11 @@ impl UnblockApp {
         self.busy = BusyKind::Scanning;
         self.last_error = None;
         let dir = self.custom_dir.clone();
+        let cli = self.custom_cli.clone();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         thread::spawn(move || {
-            let res = patcher::inspect_install(dir.as_deref());
+            let res = patcher::inspect_targets(dir.as_deref(), cli.as_deref());
             let _ = tx.send(WorkerResult::Inspected(res));
             ctx.request_repaint();
         });
@@ -133,13 +136,20 @@ impl UnblockApp {
         self.banner = None;
         self.last_error = None;
         let dir = self.custom_dir.clone();
+        let cli = self.custom_cli.clone();
         let heal = self.heal_proxy;
         let relaunch = self.auto_relaunch;
         let proxy = self.effective_launch_proxy();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         thread::spawn(move || {
-            let res = patcher::apply_unlock(dir.as_deref(), heal, relaunch, proxy.as_deref());
+            let res = patcher::apply_unlock(
+                dir.as_deref(),
+                cli.as_deref(),
+                heal,
+                relaunch,
+                proxy.as_deref(),
+            );
             let _ = tx.send(WorkerResult::Patched(res));
             ctx.request_repaint();
         });
@@ -153,11 +163,12 @@ impl UnblockApp {
         self.banner = None;
         self.last_error = None;
         let dir = self.custom_dir.clone();
+        let cli = self.custom_cli.clone();
         let proxy = self.effective_launch_proxy();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         thread::spawn(move || {
-            let res = patcher::launch_with_proxy(dir.as_deref(), proxy.as_deref());
+            let res = patcher::launch_with_proxy(dir.as_deref(), cli.as_deref(), proxy.as_deref());
             let _ = tx.send(WorkerResult::Launched(res));
             ctx.request_repaint();
         });
@@ -171,12 +182,18 @@ impl UnblockApp {
         self.banner = None;
         self.last_error = None;
         let dir = self.custom_dir.clone();
+        let cli = self.custom_cli.clone();
         let relaunch = self.auto_relaunch;
         let proxy = self.effective_launch_proxy();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         thread::spawn(move || {
-            let res = patcher::restore_original(dir.as_deref(), relaunch, proxy.as_deref());
+            let res = patcher::restore_original(
+                dir.as_deref(),
+                cli.as_deref(),
+                relaunch,
+                proxy.as_deref(),
+            );
             let _ = tx.send(WorkerResult::Restored(res));
             ctx.request_repaint();
         });
@@ -189,24 +206,23 @@ impl UnblockApp {
             self.busy = BusyKind::None;
             match msg {
                 WorkerResult::Inspected(Ok(info)) => {
-                    self.push_log(format!(
-                        "Найден: {} (вход: {}, env: {}, прокси: {})",
-                        info.install.ls_exe.display(),
-                        if info.is_login_unlocked() {
-                            "разблокирован"
-                        } else {
-                            "требуется патч"
-                        },
-                        if info.needs_proxy_heal() {
-                            "AG_LS_PROXY"
-                        } else {
-                            "https_proxy"
-                        },
-                        info.detected_proxy
-                            .as_ref()
-                            .map(|p| p.url.as_str())
-                            .unwrap_or("нет")
-                    ));
+                    for t in &info.targets {
+                        self.push_log(format!(
+                            "[{}] {} (вход: {}, env: {})",
+                            t.target.label,
+                            t.target.binary_path.display(),
+                            if t.is_login_unlocked() {
+                                "разблокирован"
+                            } else {
+                                "требуется патч"
+                            },
+                            if t.needs_proxy_heal() {
+                                "AG_LS_PROXY"
+                            } else {
+                                "https_proxy"
+                            },
+                        ));
+                    }
                     self.inspection = Some(info);
                     self.last_error = None;
                 }
@@ -339,7 +355,7 @@ impl eframe::App for UnblockApp {
                                 self.busy != BusyKind::None,
                                 self.inspection
                                     .as_ref()
-                                    .is_some_and(|i| i.is_login_unlocked() && !i.needs_proxy_heal()),
+                                    .is_some_and(BinaryInspection::is_all_ready),
                                 self.inspection.is_none() && self.busy == BusyKind::None,
                                 t,
                             );
@@ -372,17 +388,17 @@ impl eframe::App for UnblockApp {
                                 ui.set_width(ui.available_width());
                                 match &self.inspection {
                                     Some(info) => {
-                                        let login_ok = info.is_login_unlocked();
-                                        status_row(
-                                            ui,
-                                            "Разблокировка входа",
-                                            if login_ok { "Активна" } else { "Требуется патч" },
-                                            if login_ok { ACCENT_EMERALD } else { ACCENT_AMBER },
-                                        );
-                                        ui.add_space(9.0);
+                                        let (desk_txt, desk_dot) = target_status_display(info.desktop());
+                                        status_row(ui, "Desktop (language_server)", desk_txt, desk_dot);
+                                        ui.add_space(8.0);
                                         divider_line(ui);
-                                        ui.add_space(9.0);
-                                        let vpn_ok = !info.needs_proxy_heal();
+                                        ui.add_space(8.0);
+                                        let (cli_txt, cli_dot) = target_status_display(info.cli());
+                                        status_row(ui, "AG CLI (agy.exe)", cli_txt, cli_dot);
+                                        ui.add_space(8.0);
+                                        divider_line(ui);
+                                        ui.add_space(8.0);
+                                        let vpn_ok = !info.any_needs_proxy_heal();
                                         status_row(
                                             ui,
                                             "Совместимость с VPN",
@@ -393,9 +409,9 @@ impl eframe::App for UnblockApp {
                                             },
                                             if vpn_ok { ACCENT_EMERALD } else { ACCENT_AMBER },
                                         );
-                                        ui.add_space(9.0);
+                                        ui.add_space(8.0);
                                         divider_line(ui);
-                                        ui.add_space(9.0);
+                                        ui.add_space(8.0);
                                         let (proxy_txt, proxy_dot) = match self.effective_launch_proxy() {
                                             Some(p) => (p, ACCENT_EMERALD),
                                             None if !self.forward_proxy => {
@@ -404,17 +420,17 @@ impl eframe::App for UnblockApp {
                                             None => ("Выкл (TUN / прямой)".to_string(), TEXT_SECONDARY),
                                         };
                                         status_row(ui, "Системный прокси", &proxy_txt, proxy_dot);
-                                        ui.add_space(9.0);
+                                        ui.add_space(8.0);
                                         divider_line(ui);
-                                        ui.add_space(9.0);
+                                        ui.add_space(8.0);
                                         let proc_txt = if info.running_processes == 0 {
-                                            "Закрыт".to_string()
+                                            "Закрыты".to_string()
                                         } else {
-                                            format!("Запущен ({})", info.running_processes)
+                                            format!("Запущено ({})", info.running_processes)
                                         };
                                         status_row(
                                             ui,
-                                            "Приложение Antigravity",
+                                            "Процессы",
                                             &proc_txt,
                                             if info.running_processes == 0 {
                                                 TEXT_SECONDARY
@@ -425,11 +441,11 @@ impl eframe::App for UnblockApp {
                                     }
                                     None => {
                                         let msg = if self.busy == BusyKind::Scanning {
-                                            "Поиск установленного Antigravity..."
+                                            "Поиск Antigravity Desktop и AG CLI..."
                                         } else {
                                             self.last_error
                                                 .as_deref()
-                                                .unwrap_or("Установка Antigravity не обнаружена.")
+                                                .unwrap_or("Antigravity и agy.exe не обнаружены.")
                                         };
                                         ui.label(RichText::new(msg).size(12.5).color(TEXT_SECONDARY));
                                     }
@@ -469,7 +485,12 @@ impl eframe::App for UnblockApp {
                         let fully_ready = self
                             .inspection
                             .as_ref()
-                            .is_some_and(|i| i.is_login_unlocked() && !i.needs_proxy_heal());
+                            .is_some_and(BinaryInspection::is_all_ready);
+                        let has_desktop = self
+                            .inspection
+                            .as_ref()
+                            .and_then(BinaryInspection::primary_launch_target)
+                            .is_some();
 
                         let (primary_label, primary_fill, primary_hover) = if is_busy {
                             let lbl = match self.busy {
@@ -481,15 +502,19 @@ impl eframe::App for UnblockApp {
                             };
                             (lbl, Color32::from_rgb(51, 60, 88), Color32::from_rgb(51, 60, 88))
                         } else if self.inspection.is_none() {
-                            ("Выбрать папку Antigravity", ACCENT_INDIGO, ACCENT_INDIGO_HOVER)
+                            ("Выбрать Antigravity или agy.exe", ACCENT_INDIGO, ACCENT_INDIGO_HOVER)
                         } else if fully_ready {
                             let has_proxy = self.effective_launch_proxy().is_some();
                             let running = self.inspection.as_ref().is_some_and(|i| i.running_processes > 0);
-                            let lbl = match (has_proxy, running) {
-                                (true, true) => "Перезапустить с прокси",
-                                (true, false) => "Запустить с прокси",
-                                (false, true) => "Перезапустить Antigravity",
-                                (false, false) => "Запустить Antigravity",
+                            let lbl = if has_desktop {
+                                match (has_proxy, running) {
+                                    (true, true) => "Перезапустить с прокси",
+                                    (true, false) => "Запустить с прокси",
+                                    (false, true) => "Перезапустить Antigravity",
+                                    (false, false) => "Запустить Antigravity",
+                                }
+                            } else {
+                                "Всё разблокировано (CLI)"
                             };
                             (
                                 lbl,
@@ -499,7 +524,7 @@ impl eframe::App for UnblockApp {
                         } else if self
                             .inspection
                             .as_ref()
-                            .is_some_and(|i| i.is_login_unlocked() && i.needs_proxy_heal())
+                            .is_some_and(|i| i.any_login_unlocked() && i.any_needs_proxy_heal() && !i.any_needs_login_patch())
                         {
                             (
                                 "Починить и разблокировать",
@@ -518,11 +543,19 @@ impl eframe::App for UnblockApp {
                             !is_busy,
                         ) {
                             if self.inspection.is_none() {
-                                if let Some(folder) = rfd::FileDialog::new()
-                                    .set_title("Выберите папку с Antigravity.exe")
-                                    .pick_folder()
+                                if let Some(file) = rfd::FileDialog::new()
+                                    .set_title("Выберите Antigravity.exe или agy.exe")
+                                    .add_filter("Antigravity / agy.exe", &["exe"])
+                                    .pick_file()
                                 {
-                                    self.custom_dir = Some(folder);
+                                    let is_agy = file
+                                        .file_name()
+                                        .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("agy"));
+                                    if is_agy {
+                                        self.custom_cli = Some(file);
+                                    } else {
+                                        self.custom_dir = file.parent().map(PathBuf::from);
+                                    }
                                     self.start_inspect(ctx.clone());
                                 }
                             } else if fully_ready {
@@ -534,19 +567,18 @@ impl eframe::App for UnblockApp {
 
                         ui.add_space(10.0);
 
-                        // Secondary actions row (Rollback + Folder + Refresh)
+                        // Secondary actions row (Rollback + Folder + agy.exe + Refresh)
                         ui.horizontal(|ui| {
                             let avail = ui.available_width();
-                            let gap = 8.0;
+                            let gap = 6.0;
+                            let w_unit = avail - gap * 3.0;
                             let can_restore = !is_busy
-                                && self.inspection.as_ref().is_some_and(|i| {
-                                    i.inexigible_count > 0 || i.has_backup
-                                });
+                                && self.inspection.as_ref().is_some_and(BinaryInspection::any_can_restore);
 
                             if secondary_button(
                                 ui,
-                                "Откатить оригинал",
-                                (avail - gap * 2.0) * 0.46,
+                                "Откатить",
+                                w_unit * 0.25,
                                 can_restore,
                             ) {
                                 self.start_restore(ctx.clone());
@@ -555,11 +587,11 @@ impl eframe::App for UnblockApp {
                             if secondary_button(
                                 ui,
                                 "Папка...",
-                                (avail - gap * 2.0) * 0.27,
+                                w_unit * 0.24,
                                 !is_busy,
                             ) {
                                 if let Some(folder) = rfd::FileDialog::new()
-                                    .set_title("Выберите папку с Antigravity.exe")
+                                    .set_title("Выберите папку Antigravity Desktop")
                                     .pick_folder()
                                 {
                                     self.custom_dir = Some(folder);
@@ -570,8 +602,25 @@ impl eframe::App for UnblockApp {
                             ui.add_space(gap);
                             if secondary_button(
                                 ui,
+                                "agy.exe...",
+                                w_unit * 0.26,
+                                !is_busy,
+                            ) {
+                                if let Some(file) = rfd::FileDialog::new()
+                                    .set_title("Выберите бинарник Antigravity CLI (agy.exe)")
+                                    .add_filter("AG CLI (agy.exe)", &["exe"])
+                                    .pick_file()
+                                {
+                                    self.custom_cli = Some(file);
+                                    self.banner = None;
+                                    self.start_inspect(ctx.clone());
+                                }
+                            }
+                            ui.add_space(gap);
+                            if secondary_button(
+                                ui,
                                 "Обновить",
-                                (avail - gap * 2.0) * 0.27,
+                                w_unit * 0.25,
                                 !is_busy,
                             ) {
                                 self.banner = None;
@@ -621,7 +670,7 @@ impl eframe::App for UnblockApp {
                                 if self
                                     .inspection
                                     .as_ref()
-                                    .is_some_and(|i| i.needs_proxy_heal())
+                                    .is_some_and(BinaryInspection::any_needs_proxy_heal)
                                 {
                                     ui.add_space(8.0);
                                     toggle_row(
@@ -665,27 +714,32 @@ impl eframe::App for UnblockApp {
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     if let Some(info) = &self.inspection {
-                                        let size_mb =
-                                            info.file_size_bytes as f64 / (1024.0 * 1024.0);
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "Файл: {}",
-                                                info.install.ls_exe.display()
-                                            ))
-                                            .size(11.0)
-                                            .color(TEXT_SECONDARY),
-                                        );
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "Размер: {:.1} МБ  |  ineligible: {}  |  inexigible: {}  |  бэкап: {}",
-                                                size_mb,
-                                                info.ineligible_count,
-                                                info.inexigible_count,
-                                                if info.has_backup { "есть" } else { "нет" }
-                                            ))
-                                            .size(11.0)
-                                            .color(TEXT_MUTED),
-                                        );
+                                        for t in &info.targets {
+                                            let size_mb =
+                                                t.file_size_bytes as f64 / (1024.0 * 1024.0);
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{}: {}",
+                                                    t.target.label,
+                                                    t.target.binary_path.display()
+                                                ))
+                                                .size(11.0)
+                                                .color(TEXT_SECONDARY),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "  {:.1} МБ | ineligible: {} | inexigible: {} | https_proxy: {} | AG_LS_PROXY: {} | бэкап: {}",
+                                                    size_mb,
+                                                    t.ineligible_count,
+                                                    t.inexigible_count,
+                                                    t.https_proxy_count,
+                                                    t.ag_ls_proxy_count,
+                                                    if t.has_backup { "есть" } else { "нет" }
+                                                ))
+                                                .size(10.8)
+                                                .color(TEXT_MUTED),
+                                            );
+                                        }
                                         ui.add_space(6.0);
                                     }
                                     for line in self.logs.iter().rev().take(6).rev() {
@@ -708,7 +762,7 @@ impl UnblockApp {
             return ACCENT_INDIGO;
         }
         match &self.inspection {
-            Some(i) if i.is_login_unlocked() && !i.needs_proxy_heal() => ACCENT_EMERALD,
+            Some(i) if i.is_all_ready() => ACCENT_EMERALD,
             Some(_) => ACCENT_AMBER,
             None => ACCENT_ROSE,
         }
@@ -716,25 +770,30 @@ impl UnblockApp {
 
     fn status_copy(&self) -> (&'static str, &'static str) {
         match self.busy {
-            BusyKind::Scanning => ("Проверка установки...", "Ищу файлы Antigravity на этом ПК"),
+            BusyKind::Scanning => ("Проверка установки...", "Ищу Antigravity Desktop и AG CLI (agy.exe)"),
             BusyKind::Patching => (
                 "Разблокировка входа...",
-                "Сохраняю бэкап и обновляю language_server.exe",
+                "Сохраняю бэкапы и обновляю бинарники",
             ),
             BusyKind::Restoring => (
                 "Откат изменений...",
-                "Возвращаю оригинальный файл language_server.exe",
+                "Возвращаю оригинальные бинарники из бэкапа",
             ),
             BusyKind::Launching => (
                 "Запуск Antigravity...",
-                "Передаю параметры прокси движку language_server.exe",
+                "Передаю параметры прокси движку",
             ),
             BusyKind::None => match &self.inspection {
-                Some(i) if i.is_login_unlocked() && !i.needs_proxy_heal() => {
-                    if self.effective_launch_proxy().is_some() {
+                Some(i) if i.is_all_ready() => {
+                    if i.primary_launch_target().is_some() && self.effective_launch_proxy().is_some() {
                         (
                             "Готово к работе с прокси",
                             "Запустите Antigravity кнопкой ниже — движок увидит ваш прокси без 400",
+                        )
+                    } else if i.cli().is_some() && i.desktop().is_none() {
+                        (
+                            "AG CLI разблокирован",
+                            "Запускайте agy в терминале под VPN (или с HTTPS_PROXY)",
                         )
                     } else {
                         (
@@ -743,20 +802,31 @@ impl UnblockApp {
                         )
                     }
                 }
-                Some(i) if i.is_login_unlocked() && i.needs_proxy_heal() => (
+                Some(i) if !i.any_needs_login_patch() && i.any_needs_proxy_heal() => (
                     "Нужно убрать AG_LS_PROXY",
                     "Нажмите кнопку ниже, чтобы движок снова видел HTTPS_PROXY и VPN",
                 ),
                 Some(_) => (
                     "Требуется разблокировка",
-                    "Один клик снимет блокировку входа Google-аккаунта",
+                    "Один клик снимет блокировку входа для Desktop и AG CLI",
                 ),
                 None => (
                     "Antigravity не найден",
-                    "Укажите папку с установленным Antigravity вручную",
+                    "Укажите папку Antigravity или бинарник agy.exe вручную",
                 ),
             },
         }
+    }
+}
+
+fn target_status_display(target: Option<&patcher::TargetStatus>) -> (&'static str, Color32) {
+    match target {
+        Some(t) if t.is_ready() => ("Разблокирован", ACCENT_EMERALD),
+        Some(t) if t.needs_proxy_heal() && !t.needs_login_patch() => {
+            ("Сбросить AG_LS_PROXY", ACCENT_AMBER)
+        }
+        Some(_) => ("Требуется патч", ACCENT_AMBER),
+        None => ("Не найден", TEXT_MUTED),
     }
 }
 

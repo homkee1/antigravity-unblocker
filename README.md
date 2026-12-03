@@ -8,38 +8,39 @@
 
 ## Что делает приложение
 
-1. **Находит установленный Antigravity** (`%LOCALAPPDATA%\Programs\Antigravity`, `Program Files`, реестр Windows) или позволяет указать папку вручную.
+1. **Находит Antigravity Desktop и AG CLI (`agy.exe`)** (`%LOCALAPPDATA%\Programs\Antigravity`, `Antigravity CLI`, `%USERPROFILE%\.local\bin`, `.gemini\bin`, `PATH`, `Downloads`, реестр Windows) или позволяет указать папку / `agy.exe` вручную.
 2. **Снимает блокировку входа (`ineligible` → `inexigible`):**
-   - За доли секунды (SIMD `memchr`) заменяет 10-байтную строковую сигнатуру `ineligible` → `inexigible` в `language_server.exe` строго в нижнем регистре, не меняя размер файла и секции PE;
-   - Go `protojson` перестаёт распознавать поле `ineligibleTiers` в ответе Google `loadCodeAssist`, а `AuthResult` не выставляет блокировку входа;
-   - Перед изменением автоматически сохраняет резервную копию `language_server.exe.orig.bak`.
+   - За доли секунды (SIMD `memchr`) заменяет 10-байтную строковую сигнатуру `ineligible` → `inexigible` строго в нижнем регистре в `language_server.exe` и `agy.exe`, не меняя размер и секции PE;
+   - Go `protojson` перестаёт распознавать `ineligibleTiers`, `AuthResult.ineligible` и `ineligible_reason` в ответе Google `loadCodeAssist` (при этом булевое поле `eligible` не затрагивается);
+   - Перед изменением автоматически сохраняет резервную копию `*.orig.bak`.
 3. **Лечит последствия сторонних патчеров (`AG_LS_PROXY` → `https_proxy`):**
    - Если ранее использовался другой анлокер и переименовал `https_proxy` в `AG_LS_PROXY`, возвращает заводское имя переменной `https_proxy`.
 4. **Автоматический проброс системного прокси Windows (для `v2rayN` / `Clash` без TUN):**
    - Так как Go-движок `language_server.exe` не читает системный прокси из реестра Windows (`Internet Settings`), при нажатии запуска `AntigravityUnblock` автоматически подхватывает активный системный прокси Windows (или адрес, введённый вручную, например `127.0.0.1:10808`) и передаёт его процессу через `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `AGY_LLM_GATEWAY_PROXY_URL` и `--proxy-server`.
-   - Это убирает ошибку `HTTP 400 (User location is not supported)` даже без включения TUN-режима.
-5. **Откат в 1 клик:** кнопка «Откатить оригинал» полностью возвращает исходный бинарник из `.orig.bak`.
+   - Для `agy.exe` в терминале под прокси без TUN достаточно задать `HTTPS_PROXY=http://127.0.0.1:PORT`.
+5. **Откат в 1 клик:** кнопка «Откатить» полностью возвращает оригинальные бинарники с подписью Google LLC из `.orig.bak`.
 
 ## Использование
 
 ### Графический режим
 Запустите `AntigravityUnblock.exe` двойным кликом:
 - Нажмите **«Разблокировать вход»** (или **«Починить и разблокировать»**);
-- При необходимости оставьте включённым **«Пробрасывать системный прокси при запуске»**, если пользуетесь VPN в режиме системного прокси (без TUN).
+- При необходимости выберите свой `agy.exe` через кнопку **«agy.exe...»**;
+- Оставьте включённым **«Пробрасывать системный прокси при запуске»**, если пользуетесь VPN в режиме системного прокси (без TUN).
 
 ### CLI-режим
 ```powershell
-# Проверить состояние language_server.exe и системного прокси Windows
+# Проверить Desktop, AG CLI (agy.exe) и системный прокси Windows
 .\AntigravityUnblock.exe --status
 
-# Применить разблокировку входа (+ вылечить AG_LS_PROXY -> https_proxy) и перезапустить Antigravity
-.\AntigravityUnblock.exe --patch --relaunch
+# Указать нестандартный agy.exe вручную и применить патч
+.\AntigravityUnblock.exe --patch --agy "C:\Tools\agy.exe"
 
 # Перезапустить Antigravity с автоподхваченным системным прокси Windows (или своим портом)
 .\AntigravityUnblock.exe --launch
 .\AntigravityUnblock.exe --launch --proxy 127.0.0.1:10808
 
-# Вернуть оригинальный language_server.exe из бэкапа
+# Вернуть оригинальные бинарники из .orig.bak
 .\AntigravityUnblock.exe --restore --relaunch
 ```
 

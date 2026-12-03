@@ -17,6 +17,8 @@ use winreg::RegKey;
 const TARGET_PROCESS_NAMES: &[&str] = &[
     "antigravity.exe",
     "antigravity ide.exe",
+    "antigravity cli.exe",
+    "agy.exe",
     "language_server.exe",
     "language_server_windows_x64.exe",
 ];
