@@ -1,0 +1,13 @@
+# Rust build artifacts & compiled binaries
+/target/
+*.exe
+*.pdb
+*.orig.bak
+*.agtmp
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
